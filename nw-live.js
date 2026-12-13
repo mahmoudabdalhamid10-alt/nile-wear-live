@@ -965,6 +965,12 @@ function loop(now) {
   st.frames++;
 }
 
+/* ---------- foreground occlusion ----------
+   the 3D proxy stops at the sleeve hem and the hip line, so no part of it
+   overlaps the head or the forearms any more; nothing needs re-drawing over it.
+   Kept as a call target so the frame loop stays linear. */
+function drawForeground(a) {}
+
 /* ---------- ui ---------- */
 function buildStrip() {
   var strip = $('strip');

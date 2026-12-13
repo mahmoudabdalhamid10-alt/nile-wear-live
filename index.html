@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a0b0d">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>NILE WEAR — المراية</title>
+<style>
+  :root{
+    --bg:#0a0b0d; --surface:#14161b; --line:#242832; --ink:#f4f1ea; --dim:#8e8a82;
+    --sand:#c9a96a; --ok:#3fbf94;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,"Noto Kufi Arabic",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;overscroll-behavior:none}
+  body{display:flex;flex-direction:column;min-height:100dvh;padding-bottom:env(safe-area-inset-bottom)}
+
+  header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px 10px}
+  .brand{font-weight:800;letter-spacing:.24em;font-size:12.5px}
+  .brand span{color:var(--sand)}
+  .live{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);
+    border:1px solid var(--line);border-radius:999px;padding:5px 9px;background:rgba(255,255,255,.02)}
+  .live i{width:6px;height:6px;border-radius:50%;background:#5b5f68;display:block}
+  .live.on i{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .live b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+
+  main{flex:1;display:flex;flex-direction:column;gap:10px;padding:0 12px;min-height:0}
+
+  .stage{position:relative;width:100%;aspect-ratio:9/16;border-radius:20px;
+    overflow:hidden;background:#000;border:1px solid var(--line);
+    box-shadow:0 20px 44px -28px rgba(0,0,0,.95)}
+  canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+
+  .gate{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:14px;background:rgba(8,9,11,.86);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+    text-align:center;padding:22px;z-index:3;transition:opacity .35s}
+  .gate.hide{opacity:0;pointer-events:none}
+  .gate p{margin:0;font-size:13px;line-height:1.7;color:#cfcabd;max-width:250px}
+  .spin{width:26px;height:26px;border-radius:50%;border:2px solid rgba(201,169,106,.25);
+    border-top-color:var(--sand);animation:sp .9s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .gate button{margin-top:2px;border:0;border-radius:12px;padding:13px 22px;font-size:14px;font-weight:700;
+    background:var(--sand);color:#221a0c;font-family:inherit;cursor:pointer}
+  .gate button:active{transform:scale(.98)}
+
+  .hint{position:absolute;inset:auto 0 0 0;padding:26px 14px 12px;font-size:11.5px;line-height:1.6;
+    color:#ded9cd;background:linear-gradient(to top,rgba(0,0,0,.72),rgba(0,0,0,0));z-index:2;
+    display:flex;align-items:center;gap:6px}
+  .hint b{color:var(--sand);font-weight:600}
+
+  .strip{display:flex;gap:9px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch}
+  .strip::-webkit-scrollbar{display:none}
+  .chip{flex:0 0 auto;width:62px;border:0;background:transparent;padding:0;cursor:pointer;font-family:inherit}
+  .chip .box{width:62px;height:62px;border-radius:14px;background:var(--surface);border:1px solid var(--line);
+    display:flex;align-items:center;justify-content:center;overflow:hidden;transition:border-color .15s,transform .15s}
+  .chip img{width:100%;height:100%;object-fit:contain;padding:5px}
+  .chip span{display:block;font-size:9.5px;color:var(--dim);margin-top:5px;text-align:center;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chip[aria-pressed="true"] .box{border-color:var(--sand);box-shadow:0 0 0 1px var(--sand) inset,0 6px 18px -12px var(--sand)}
+  .chip[aria-pressed="true"] span{color:var(--ink)}
+
+  .fine{margin:0;padding:0 2px 10px;font-size:9.5px;color:#5f5c56;line-height:1.6}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">NILE<span>WEAR</span></div>
+  <div class="live" id="live"><i></i><b id="fps">—</b> إطار/ث</div>
+</header>
+<main>
+  <div class="stage" id="stage">
+    <canvas id="view"></canvas>
+    <div class="gate" id="gate">
+      <div class="spin" id="spin"></div>
+      <p id="gateMsg">بنجهز المراية…</p>
+      <button id="gateBtn" hidden>افتح الكاميرا</button>
+    </div>
+    <div class="hint" id="hint">حرّك جسمك — <b>التيشيرت ماشي معاك</b></div>
+  </div>
+  <div class="strip" id="strip" role="tablist" aria-label="اختار التيشيرت"></div>
+  <p class="fine">الصور من NILE WEAR · كل حاجة بتشتغل جوه المتصفح على جهازك، مفيش صور بتترفع لأي سيرفر.</p>
+</main>
+<video id="cam" playsinline muted autoplay style="display:none"></video>
+<script src="nw-live.js"></script>
+</body>
+</html>

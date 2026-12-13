@@ -219,10 +219,10 @@ var FS_BODY = [
   '  vec2 uv = (s - uXf.xy) / uXf.zw;',
   '  uv.x = 1.0 - uv.x;',
   '  float m = texture2D(uMask, uv).r;',
-  '  m = max(m, texture2D(uMask, uv + vec2(0.030, 0.0)).r);',
-  '  m = max(m, texture2D(uMask, uv - vec2(0.030, 0.0)).r);',
-  '  m = max(m, texture2D(uMask, uv + vec2(0.0, 0.030)).r);',
-  '  m = max(m, texture2D(uMask, uv - vec2(0.0, 0.030)).r);',
+  '  m = max(m, texture2D(uMask, uv + vec2(0.045, 0.0)).r);',
+  '  m = max(m, texture2D(uMask, uv - vec2(0.045, 0.0)).r);',
+  '  m = max(m, texture2D(uMask, uv + vec2(0.0, 0.045)).r);',
+  '  m = max(m, texture2D(uMask, uv - vec2(0.0, 0.045)).r);',
   '  float body = mix(1.0, smoothstep(0.04, 0.22, m), uClip);',
   '  float a = g.a * body * uFade;',
   '  if (a < 0.01) discard;',
@@ -400,6 +400,23 @@ function bodyEdges(yScreen, padFrac) {
   var a = toS(l), b = toS(rr);
   var pad = (padFrac || 0) * st.W;
   return { x0: Math.min(a, b) - pad, x1: Math.max(a, b) + pad, cx: (a + b) / 2 };
+}
+
+/* the body's own top edge at one screen column, so the shoulder line of the
+   panel sits on him instead of on a guess: no flap above the shoulder, no gap
+   below it */
+function bodyTopAt(xScreen, yFrom, yTo) {
+  if (!st.maskData || !st.maskW) return null;
+  var w = st.maskW, h = st.maskH, d = st.maskData;
+  var u = ((st.W - xScreen) / st.W - st.ox) / st.sx;
+  if (u < 0 || u > 1) return null;
+  var col = Math.min(w - 1, Math.round(u * w));
+  var r0 = Math.max(0, Math.round(((yFrom / st.H - st.oy) / st.sy) * h));
+  var r1 = Math.min(h - 1, Math.round(((yTo / st.H - st.oy) / st.sy) * h));
+  for (var r = r0; r <= r1; r++) {
+    if (d[r * w + col] > 140) return st.oy * st.H + (r / h) * st.sy * st.H;
+  }
+  return null;
 }
 
 function bodyBand(yTop, yBot, steps) {
@@ -679,7 +696,7 @@ function buildTorso(meta, a) {
   var yBot = meta.type === 'dress' ? mid(a.kneeL, a.kneeR).y : yHip + shW * 0.20;
   var uMid = (meta.shL[0] + meta.shR[0]) * 0.5;
   var uHalf = (meta.shR[0] - meta.shL[0]) * 0.5 * 1.02;
-  var vTop = 0.135, vBot = meta.hemC[1] - 0.045;
+  var vTop = 0.265, vBot = meta.hemC[1] - 0.045;
   var i, j, k = 0, k2 = 0, k3 = 0;
 
   var rcx = new Float32Array(PR + 1), rhw = new Float32Array(PR + 1);
@@ -705,18 +722,16 @@ function buildTorso(meta, a) {
   for (i = 0; i <= PR; i++) {
     var tt = i / PR;
     var yy = ySh + (yBot - ySh) * tt;
-    var hwv = rhw[i] * (0.86 + 0.14 * Math.min(1, tt / 0.16));
-    if (i <= 2) {
-      var shReach = Math.max(Math.abs(a.sh.x - rcx[i]), Math.abs(a.shR.x - rcx[i])) + shW * 0.050;
-      if (shReach > hwv) hwv = shReach;
-    }
+    var hwv = rhw[i] * (0.90 + 0.10 * Math.min(1, tt / 0.16));
     for (j = 0; j <= PN; j++) {
       var f = j / PN, th = -Math.PI / 2 + Math.PI * f;
       var sinth = Math.sin(th), costh = Math.cos(th);
       var px = rcx[i] + hwv * sinth, py = yy;
       if (i === 0) {
         var dip = Math.exp(-Math.pow(sinth / 0.245, 2));
-        py = ySh + shW * 0.290 * dip;
+        var ax = Math.abs(sinth);
+        var drop = Math.max(0, (ax - 0.45) / 0.55);
+        py = ySh + shW * 0.290 * dip + shW * 0.150 * drop * drop;
       }
       o.pos[k++] = px; o.pos[k++] = py;
       o.uv[k2++] = uMid + uHalf * (2 * f - 1) * 0.780;
@@ -738,17 +753,17 @@ function buildSleeveMesh(meta, a, side, o) {
   var nx = -axis.y, ny = axis.x;
   var armLen = len(sub(el, sh));
   if (!(armLen > a.shW * 0.1)) return false;
-  var L = Math.max(armLen * 0.86, a.shW * 0.34);
-  var R = clamp(a.shW * 0.150, a.shW * 0.100, a.shW * 0.190);
+  var L = Math.max(armLen * 0.92, a.shW * 0.36);
+  var R = clamp(a.shW * 0.172, a.shW * 0.115, a.shW * 0.205);
   var uOut = side === 'L' ? 0.035 : 0.965;
   var uIn = side === 'L' ? 0.215 : 0.785;
-  var vA = 0.150, vB = 0.445;
+  var vA = 0.150, vB = 0.478;
   var k = 0, k2 = 0, k3 = 0, i, j;
   for (i = 0; i <= SR; i++) {
     var t = i / SR;
-    var cx = sh.x + axis.x * (-R * 1.6 + (L + R * 1.6) * t);
-    var cy = sh.y + axis.y * (-R * 1.6 + (L + R * 1.6) * t);
-    var rr = R * (1.0 + 0.10 * t);
+    var cx = sh.x + axis.x * (-R * 0.45 + (L + R * 0.45) * t);
+    var cy = sh.y + axis.y * (-R * 0.45 + (L + R * 0.45) * t);
+    var rr = R * (1.0 + 0.12 * t);
     for (j = 0; j <= SN; j++) {
       var f = j / SN, th = -Math.PI / 2 + Math.PI * f;
       var sinth = Math.sin(th), costh = Math.cos(th);

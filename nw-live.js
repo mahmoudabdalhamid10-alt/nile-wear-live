@@ -141,7 +141,7 @@ function tpsEval(f, u, v, out) {
 
 /* ---------- webgl ---------- */
 var gl = null, canvas = null;
-var progTex, progMesh, progCap;
+var progTex, progMesh, progCap, progBody;
 var bufQuad, bufMeshPos, bufMeshUV, bufMeshIdx, bufCap, bufSleevePos, bufSleeveUV;
 var texVid, texMask, texGar, texLum;
 var meshVerts = 0, meshIdxCount = 0, capVerts = 0;
@@ -193,6 +193,47 @@ var FS_VIDEO = [
   '}'
 ].join('\n');
 
+
+var VS_BODY = [
+  'attribute vec2 aPos; attribute vec2 aUV; attribute float aShade;',
+  'uniform vec2 uRes;',
+  'varying vec2 vUV; varying vec2 vP; varying float vShade;',
+  'void main(){',
+  '  vUV = aUV; vP = aPos; vShade = aShade;',
+  '  vec2 p = aPos / uRes;',
+  '  gl_Position = vec4(p.x*2.0-1.0, 1.0-p.y*2.0, 0.0, 1.0);',
+  '}'
+].join('\n');
+
+var FS_BODY = [
+  'precision highp float;',
+  'varying vec2 vUV; varying vec2 vP; varying float vShade;',
+  'uniform sampler2D uGar, uMask, uLum, uVid;',
+  'uniform vec2 uRes;',
+  'uniform vec4 uXf;',
+  'uniform float uFade, uAvg, uClip;',
+  'void main(){',
+  '  vec4 g = texture2D(uGar, vUV);',
+  '  if (g.a < 0.02) discard;',
+  '  vec2 s = vP / uRes;',
+  '  vec2 uv = (s - uXf.xy) / uXf.zw;',
+  '  uv.x = 1.0 - uv.x;',
+  '  float m = texture2D(uMask, uv).r;',
+  '  m = max(m, texture2D(uMask, uv + vec2(0.030, 0.0)).r);',
+  '  m = max(m, texture2D(uMask, uv - vec2(0.030, 0.0)).r);',
+  '  m = max(m, texture2D(uMask, uv + vec2(0.0, 0.030)).r);',
+  '  m = max(m, texture2D(uMask, uv - vec2(0.0, 0.030)).r);',
+  '  float body = mix(1.0, smoothstep(0.04, 0.22, m), uClip);',
+  '  float a = g.a * body * uFade;',
+  '  if (a < 0.01) discard;',
+  '  vec3 vc = texture2D(uVid, uv).rgb;',
+  '  float l = dot(vc, vec3(0.299, 0.587, 0.114));',
+  '  float k = clamp(1.0 + (l / max(uAvg, 0.05) - 1.0) * 2.5, 0.30, 2.0);',
+  '  vec3 c = g.rgb * k * vShade;',
+  '  gl_FragColor = vec4(c, a);',
+  '}'
+].join('\n');
+
 var VS_MESH = [
   'attribute vec2 aPos;',
   'attribute vec2 aUV;',
@@ -208,7 +249,7 @@ var VS_MESH = [
 var FS_GARMENT = [
   'precision highp float;',
   'varying vec2 vUV; varying vec2 vP;',
-  'uniform sampler2D uGar, uMask, uLum;',
+  'uniform sampler2D uGar, uMask, uLum, uVid;',
   'uniform vec2 uRes;',
   'uniform vec4 uXf;',
   'uniform float uFade, uAvg;',
@@ -222,8 +263,9 @@ var FS_GARMENT = [
   '  float body = smoothstep(0.16, 0.62, m);',
   '  float a = g.a * body * uFade;',
   '  if (a < 0.004) discard;',
-  '  float lum = texture2D(uLum, uv).r;',
-  '  float k = clamp(lum / max(uAvg, 0.05), 0.55, 1.32);',
+  '  vec3 vc = texture2D(uVid, uv).rgb;',
+  '  float l = dot(vc, vec3(0.299, 0.587, 0.114));',
+  '  float k = clamp(1.0 + (l / max(uAvg, 0.05) - 1.0) * 2.5, 0.30, 2.0);',
   '  vec3 c = g.rgb * k;',
   '  gl_FragColor = vec4(c, a);',
   '}'
@@ -271,6 +313,7 @@ function initGL() {
   progTex = prog(VS_QUAD, FS_VIDEO, ['aPos']);
   progMesh = prog(VS_MESH, FS_GARMENT, ['aPos', 'aUV']);
   progCap = prog(VS_CAP, FS_CAP, ['aPos', 'aA', 'aB', 'aR']);
+  progBody = prog(VS_BODY, FS_BODY, ['aPos', 'aUV', 'aShade']);
 
   bufQuad = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, bufQuad);
@@ -489,6 +532,10 @@ function drawVideo() {
 }
 
 function drawGarment(meta, a) {
+  if (meta.type !== 'long') {
+    drawBodyProxy(meta, a);
+    return;
+  }
   var c = correspondences(a, meta);
   var fit = tpsFit(c.src, c.dst);
   var pos = st.meshPos, o = [0, 0], k = 0;
@@ -516,6 +563,7 @@ function drawGarment(meta, a) {
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texGar); gl.uniform1i(progMesh.u.uGar, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texMask); gl.uniform1i(progMesh.u.uMask, 1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texLum); gl.uniform1i(progMesh.u.uLum, 2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, texVid); gl.uniform1i(progMesh.u.uVid, 3);
   gl.uniform2f(progMesh.u.uRes, st.W, st.H);
   gl.uniform4f(progMesh.u.uXf, st.ox, st.oy, st.sx, st.sy);
   gl.uniform1f(progMesh.u.uFade, st.garmentFade);
@@ -574,6 +622,157 @@ function drawSleeve(progObj, a, meta, side) {
   gl.enableVertexAttribArray(progObj.a.aUV);
   gl.vertexAttribPointer(progObj.a.aUV, 2, gl.FLOAT, false, 0, 0);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 6);
+}
+
+
+/* ---------- 3D body proxy: scooped torso + sleeve tubes ---------- */
+var PR = 18, PN = 22, SR = 5, SN = 10;
+var mTorso = null, mSlvL = null, mSlvR = null;
+
+function mkMesh(rows, cols) {
+  var n = (rows + 1) * (cols + 1);
+  var o = { rows: rows, cols: cols,
+    pos: new Float32Array(n * 2), uv: new Float32Array(n * 2), shade: new Float32Array(n) };
+  var idx = new Uint16Array(rows * cols * 6), m = 0;
+  for (var i = 0; i < rows; i++) for (var j = 0; j < cols; j++) {
+    var A = i * (cols + 1) + j, B = A + 1, C = A + cols + 1, D = C + 1;
+    idx[m++] = A; idx[m++] = C; idx[m++] = B; idx[m++] = B; idx[m++] = C; idx[m++] = D;
+  }
+  o.idx = idx;
+  o.posBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.posBuf); gl.bufferData(gl.ARRAY_BUFFER, o.pos, gl.DYNAMIC_DRAW);
+  o.uvBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.uvBuf); gl.bufferData(gl.ARRAY_BUFFER, o.uv, gl.DYNAMIC_DRAW);
+  o.shadeBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.shadeBuf); gl.bufferData(gl.ARRAY_BUFFER, o.shade, gl.DYNAMIC_DRAW);
+  o.idxBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.idxBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, o.idx, gl.STATIC_DRAW);
+  return o;
+}
+function bindBodyUniforms() {
+  gl.useProgram(progBody.p);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texGar); gl.uniform1i(progBody.u.uGar, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texMask); gl.uniform1i(progBody.u.uMask, 1);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texLum); gl.uniform1i(progBody.u.uLum, 2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, texVid); gl.uniform1i(progBody.u.uVid, 3);
+  gl.uniform2f(progBody.u.uRes, st.W, st.H);
+  gl.uniform4f(progBody.u.uXf, st.ox, st.oy, st.sx, st.sy);
+  gl.uniform1f(progBody.u.uFade, st.garmentFade);
+  gl.uniform1f(progBody.u.uAvg, st.avgLum);
+  gl.uniform1f(progBody.u.uClip, 1.0);
+}
+function drawMesh(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.posBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, o.pos);
+  gl.enableVertexAttribArray(progBody.a.aPos); gl.vertexAttribPointer(progBody.a.aPos, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.uvBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, o.uv);
+  gl.enableVertexAttribArray(progBody.a.aUV); gl.vertexAttribPointer(progBody.a.aUV, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.shadeBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, o.shade);
+  gl.enableVertexAttribArray(progBody.a.aShade); gl.vertexAttribPointer(progBody.a.aShade, 1, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.idxBuf);
+  gl.drawElements(gl.TRIANGLES, o.idx.length, gl.UNSIGNED_SHORT, 0);
+}
+
+/* torso: rows from the shoulder line down to the hip line, top edge scooped
+   into a crew neckline, UVs taken from the shirt's own body panel (inside the
+   armpit notches, below the collar band) so no transparent texture wedge can
+   land on him. */
+function buildTorso(meta, a) {
+  var o = mTorso, shW = a.shW;
+  var ySh = a.midSh.y - shW * 0.265;
+  var yHip = mid(a.hipL, a.hipR).y;
+  var yBot = meta.type === 'dress' ? mid(a.kneeL, a.kneeR).y : yHip + shW * 0.20;
+  var uMid = (meta.shL[0] + meta.shR[0]) * 0.5;
+  var uHalf = (meta.shR[0] - meta.shL[0]) * 0.5 * 1.02;
+  var vTop = 0.135, vBot = meta.hemC[1] - 0.045;
+  var i, j, k = 0, k2 = 0, k3 = 0;
+
+  var rcx = new Float32Array(PR + 1), rhw = new Float32Array(PR + 1);
+  for (i = 0; i <= PR; i++) {
+    var t = i / PR;
+    var cy = ySh + (yBot - ySh) * t;
+    var e = bodyEdges(cy, 0.0);
+    var cx = a.midSh.x, hw = shW * 0.50;
+    if (e && (e.x1 - e.x0) > shW * 0.18) {
+      cx = (e.x0 + e.x1) * 0.5;
+      hw = Math.min((e.x1 - e.x0) * 0.5 * 1.26, shW * 0.620);
+    }
+    rcx[i] = cx; rhw[i] = hw;
+  }
+  var tmp = new Float32Array(PR + 1), minHW = shW * 0.505;
+  for (i = 0; i <= PR; i++) {
+    var lo = Math.max(0, i - 2), hi = Math.min(PR, i + 2), n = 0;
+    for (j = lo; j <= hi; j++) tmp[n++] = rhw[j];
+    var arr = Array.prototype.slice.call(tmp, 0, n).sort(function (p, q) { return p - q; });
+    var med = arr[Math.floor(n / 2)];
+    rhw[i] = Math.max(med, minHW);
+  }
+  for (i = 0; i <= PR; i++) {
+    var tt = i / PR;
+    var yy = ySh + (yBot - ySh) * tt;
+    var hwv = rhw[i] * (0.86 + 0.14 * Math.min(1, tt / 0.16));
+    if (i <= 2) {
+      var shReach = Math.max(Math.abs(a.sh.x - rcx[i]), Math.abs(a.shR.x - rcx[i])) + shW * 0.050;
+      if (shReach > hwv) hwv = shReach;
+    }
+    for (j = 0; j <= PN; j++) {
+      var f = j / PN, th = -Math.PI / 2 + Math.PI * f;
+      var sinth = Math.sin(th), costh = Math.cos(th);
+      var px = rcx[i] + hwv * sinth, py = yy;
+      if (i === 0) {
+        var dip = Math.exp(-Math.pow(sinth / 0.245, 2));
+        py = ySh + shW * 0.290 * dip;
+      }
+      o.pos[k++] = px; o.pos[k++] = py;
+      o.uv[k2++] = uMid + uHalf * (2 * f - 1) * 0.780;
+      o.uv[k2++] = vTop + (vBot - vTop) * tt;
+      o.shade[k3++] = 0.58 + 0.46 * Math.pow(Math.max(costh, 0), 0.55);
+    }
+  }
+  return true;
+}
+
+/* sleeve: a shaded tube from the shoulder joint down the upper arm, UVs taken
+   from that garment's own sleeve panel so the sleeve hem and seam come from the
+   artwork instead of being drawn. */
+function buildSleeveMesh(meta, a, side, o) {
+  var sh = side === 'L' ? a.sh : a.shR;
+  var el = side === 'L' ? a.el : a.elR;
+  if (!sh || !el || sh.vis < 0.15 || el.vis < 0.15) return false;
+  var axis = unit(sub(el, sh));
+  var nx = -axis.y, ny = axis.x;
+  var armLen = len(sub(el, sh));
+  if (!(armLen > a.shW * 0.1)) return false;
+  var L = Math.max(armLen * 0.86, a.shW * 0.34);
+  var R = clamp(a.shW * 0.150, a.shW * 0.100, a.shW * 0.190);
+  var uOut = side === 'L' ? 0.035 : 0.965;
+  var uIn = side === 'L' ? 0.215 : 0.785;
+  var vA = 0.150, vB = 0.445;
+  var k = 0, k2 = 0, k3 = 0, i, j;
+  for (i = 0; i <= SR; i++) {
+    var t = i / SR;
+    var cx = sh.x + axis.x * (-R * 1.6 + (L + R * 1.6) * t);
+    var cy = sh.y + axis.y * (-R * 1.6 + (L + R * 1.6) * t);
+    var rr = R * (1.0 + 0.10 * t);
+    for (j = 0; j <= SN; j++) {
+      var f = j / SN, th = -Math.PI / 2 + Math.PI * f;
+      var sinth = Math.sin(th), costh = Math.cos(th);
+      o.pos[k++] = cx + nx * rr * sinth;
+      o.pos[k++] = cy + ny * rr * sinth;
+      o.uv[k2++] = uOut + (uIn - uOut) * f;
+      o.uv[k2++] = vA + (vB - vA) * t;
+      o.shade[k3++] = 0.58 + 0.46 * Math.pow(Math.max(costh, 0), 0.55);
+    }
+  }
+  return true;
+}
+
+function drawBodyProxy(meta, a) {
+  if (!mTorso) { mTorso = mkMesh(PR, PN); mSlvL = mkMesh(SR, SN); mSlvR = mkMesh(SR, SN); }
+  bindBodyUniforms();
+  var hasL = false, hasR = false;
+  if (meta.type !== 'dress') {
+    hasL = buildSleeveMesh(meta, a, 'L', mSlvL);
+    hasR = buildSleeveMesh(meta, a, 'R', mSlvR);
+    if (hasL) drawMesh(mSlvL);
+    if (hasR) drawMesh(mSlvR);
+  }
+  if (buildTorso(meta, a)) drawMesh(mTorso);
 }
 
 /* ---------- mask + luminance ---------- */

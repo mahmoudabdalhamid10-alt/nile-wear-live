@@ -142,7 +142,7 @@ function tpsEval(f, u, v, out) {
 /* ---------- webgl ---------- */
 var gl = null, canvas = null;
 var progTex, progMesh, progCap;
-var bufQuad, bufMeshPos, bufMeshUV, bufMeshIdx, bufCap;
+var bufQuad, bufMeshPos, bufMeshUV, bufMeshIdx, bufCap, bufSleevePos, bufSleeveUV;
 var texVid, texMask, texGar, texLum;
 var meshVerts = 0, meshIdxCount = 0, capVerts = 0;
 
@@ -317,7 +317,12 @@ function buildMeshBuffers() {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufMeshIdx);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   meshVerts = nv; meshIdxCount = idx.length;
-  st.meshPos = pos;
+  st.meshPos = pos; st.meshUV = uv;
+  // sleeve quads
+  bufSleevePos = gl.createBuffer();
+  bufSleeveUV = gl.createBuffer();
+  st.sleevePos = new Float32Array(12);
+  st.sleeveUV = new Float32Array(12);
 }
 
 /* ---------- camera -> screen mapping (cover fit) ---------- */
@@ -444,7 +449,7 @@ function correspondences(a, meta) {
   }
   // where the sleeve should actually land: on the body's own edge at chest height
   if (meta.type === 'top' && st.band) {
-    var ey = a.midSh.y + a.shW * 0.46;
+    var ey = a.midSh.y + a.shW * 0.285;
     endL = { x: (shSideL < 0 ? st.band.x0 : st.band.x1), y: ey };
     endR = { x: (shSideL < 0 ? st.band.x1 : st.band.x0), y: ey };
   }
@@ -490,6 +495,11 @@ function drawGarment(meta, a) {
   for (var j = 0; j <= NY; j++) {
     for (var i = 0; i <= NX; i++) {
       tpsEval(fit, i / NX, j / NY, o);
+      var uu = i / NX, vv = j / NY;
+      if (vv < 0.30) {
+        var dip = a.shW * 0.085 * (1 - vv / 0.30) * (1 - Math.abs(2 * uu - 1));
+        o[0] -= a.up.x * dip; o[1] -= a.up.y * dip;
+      }
       pos[k++] = o[0]; pos[k++] = o[1];
     }
   }
@@ -511,59 +521,59 @@ function drawGarment(meta, a) {
   gl.uniform1f(progMesh.u.uFade, st.garmentFade);
   gl.uniform1f(progMesh.u.uAvg, st.avgLum);
   gl.drawElements(gl.TRIANGLES, meshIdxCount, gl.UNSIGNED_SHORT, 0);
+
+  if (meta.type !== 'dress') {
+    drawSleeve(progMesh, a, meta, 'L');
+    drawSleeve(progMesh, a, meta, 'R');
+  }
 }
 
-var capData = new Float32Array(6 * 5 * 8);
-function drawForeground(a) {
-  var n = 0;
-  function capsule(p, q, r0, r1) {
-    var dx = q.x - p.x, dy = q.y - p.y, L = Math.hypot(dx, dy) || 1;
-    var ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
-    var r = Math.max(r0, r1) * 1.05 + 2;
-    var ax = p.x - ux * r - nx * r, ay = p.y - uy * r - ny * r;
-    var bx = q.x + ux * r - nx * r, by = q.y + uy * r - ny * r;
-    var cx = q.x + ux * r + nx * r, cy = q.y + uy * r + ny * r;
-    var ex = p.x - ux * r + nx * r, ey = p.y - uy * r + ny * r;
-    var quad = [[ax, ay], [bx, by], [ex, ey], [bx, by], [cx, cy], [ex, ey]];
-    for (var i = 0; i < 6; i++) {
-      capData[n++] = quad[i][0]; capData[n++] = quad[i][1];
-      capData[n++] = p.x; capData[n++] = p.y;
-      capData[n++] = q.x; capData[n++] = q.y;
-      capData[n++] = r0; capData[n++] = r1;
-    }
-  }
-  var shW = a.shW;
-  var armR = function (s) { return shW * s; };
+/* A sleeve is its own patch: three rows whose outer edge follows the body's
+   silhouette, so it covers the original sleeve all the way down instead of
+   being a straight-edged flap. */
+function sideOf(p, c) { return p.x < c.x ? -1 : 1; }
+function drawSleeve(progObj, a, meta, side) {
+  var sh = side === 'L' ? a.sh : a.shR;
+  var el = side === 'L' ? a.el : a.elR;
+  var wr = side === 'L' ? a.wr : a.wrR;
+  if (!sh || !el || sh.vis < 0.15 || el.vis < 0.15) return;
+  var uOut = side === 'L' ? meta.endL[0] : meta.endR[0];
+  var uIn = side === 'L' ? meta.shL[0] : meta.shR[0];
+  var vTop = side === 'L' ? meta.shL[1] : meta.shR[1];
+  var vBot = side === 'L' ? meta.endL[1] : meta.endR[1];
 
-  function arm(sh, el, wr, sign) {
-    var behind = wr.z > sh.z + 0.16 && wr.vis > 0.3;
-    capsule(sh, el, armR(0.135), armR(0.115));
-    if (!behind) {
-      capsule(el, wr, armR(0.115), armR(0.082));
-      var d = unit(sub(wr, el));
-      capsule(wr, add(wr, mul(d, len(sub(wr, el)) * 0.75)), armR(0.088), armR(0.062));
-    }
-  }
-  if (a.sh.vis > 0.2 && a.el.vis > 0.2) arm(a.sh, a.el, a.wr, 1);
-  if (a.shR.vis > 0.2 && a.elR.vis > 0.2) arm(a.shR, a.elR, a.wrR, -1);
-  if (a.nose.vis > 0.2) {
-    var headA = add(a.neck, mul(a.up, shW * 0.10));
-    capsule(headA, a.nose, shW * 0.26, shW * 0.44);
+  var sd = sideOf(sh, a.midSh);
+  var axis = unit(add(unit(sub(el, sh)), unit(sub(wr, sh))));
+  var reach = meta.type === 'long' ? len(sub(wr, sh)) * 0.98 : a.shW * 0.285;
+  var lim = a.shW * 1.15;
+
+  var P = st.sleevePos, U = st.sleeveUV;
+  var rows = [0.0, 0.5, 1.0];
+  for (var r = 0; r < 3; r++) {
+    var t = rows[r];
+    var y = sh.y - a.shW * 0.055 + (reach + a.shW * 0.055) * t;
+    var e = bodyEdges(y, 0.004);
+    var xo = e ? (sd < 0 ? Math.max(e.x0, a.midSh.x - lim) : Math.min(e.x1, a.midSh.x + lim))
+               : sh.x + sd * a.shW * 0.14;
+    var cx = sh.x + axis.x * reach * t;
+    var xi = cx - sd * a.shW * (0.015 + 0.02 * t);
+    if (sd < 0) { if (xi < xo) xi = xo; } else { if (xi > xo) xi = xo; }
+    P[r * 4 + 0] = xo; P[r * 4 + 1] = y;   // outer
+    P[r * 4 + 2] = xi; P[r * 4 + 3] = y;   // inner
+    var v = vTop + (vBot - vTop) * t;
+    U[r * 4 + 0] = uOut; U[r * 4 + 1] = v;
+    U[r * 4 + 2] = uIn;  U[r * 4 + 3] = v;
   }
 
-  gl.useProgram(progCap.p);
-  gl.bindBuffer(gl.ARRAY_BUFFER, bufCap);
-  gl.bufferSubData(gl.ARRAY_BUFFER, 0, capData.subarray(0, n));
-  var stride = 8 * 4;
-  gl.enableVertexAttribArray(progCap.a.aPos); gl.vertexAttribPointer(progCap.a.aPos, 2, gl.FLOAT, false, stride, 0);
-  gl.enableVertexAttribArray(progCap.a.aA); gl.vertexAttribPointer(progCap.a.aA, 2, gl.FLOAT, false, stride, 8);
-  gl.enableVertexAttribArray(progCap.a.aB); gl.vertexAttribPointer(progCap.a.aB, 2, gl.FLOAT, false, stride, 16);
-  gl.enableVertexAttribArray(progCap.a.aR); gl.vertexAttribPointer(progCap.a.aR, 2, gl.FLOAT, false, stride, 24);
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texVid); gl.uniform1i(progCap.u.uVid, 0);
-  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texMask); gl.uniform1i(progCap.u.uMask, 1);
-  gl.uniform2f(progCap.u.uRes, st.W, st.H);
-  gl.uniform4f(progCap.u.uXf, st.ox, st.oy, st.sx, st.sy);
-  gl.drawArrays(gl.TRIANGLES, 0, n / 8);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufSleevePos);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, P.subarray(0, 12));
+  gl.enableVertexAttribArray(progObj.a.aPos);
+  gl.vertexAttribPointer(progObj.a.aPos, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bufSleeveUV);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, U.subarray(0, 12));
+  gl.enableVertexAttribArray(progObj.a.aUV);
+  gl.vertexAttribPointer(progObj.a.aUV, 2, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 6);
 }
 
 /* ---------- mask + luminance ---------- */
@@ -623,6 +633,18 @@ function loadGarment(name) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     st.garmentFade = 0;
   };
+  var meta = META[name];
+  if (meta) {
+    var pad = (meta.shR[0] - meta.shL[0]) * 0.06;
+    var u0 = meta.shL[0] + pad, u1 = meta.shR[0] - pad, v0 = meta.collar[1], v1 = meta.hemC[1];
+    var k = 0;
+    for (var jj = 0; jj <= NY; jj++) for (var ii = 0; ii <= NX; ii++) {
+      st.meshUV[k++] = u0 + (u1 - u0) * ii / NX;
+      st.meshUV[k++] = v0 + (v1 - v0) * jj / NY;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufMeshUV);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, st.meshUV);
+  }
   if (img.complete && img.naturalWidth) apply();
   else img.decode ? img.decode().then(apply).catch(function () { }) : (img.onload = apply);
   Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (c) {

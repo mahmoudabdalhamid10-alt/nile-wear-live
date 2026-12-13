@@ -412,6 +412,9 @@ function correspondences(a, meta) {
     // original shirt can never show through as a sliver
     band = bodyBand(a.midSh.y - a.shW * 0.06, a.midSh.y + a.shW * 0.42, 8);
     if (band) {
+      // never let a frame-cropped arm stretch the garment past a believable fit
+      var lim = a.shW * 1.15;
+      band = { x0: Math.max(band.x0, a.midSh.x - lim), x1: Math.min(band.x1, a.midSh.x + lim) };
       var m = a.shW * 0.14;
       shG = { x: (shSideL < 0 ? band.x0 : band.x1), y: a.sh.y };
       shGR = { x: (shSideL < 0 ? band.x1 : band.x0), y: a.shR.y };

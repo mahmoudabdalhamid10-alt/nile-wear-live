@@ -757,15 +757,17 @@ function buildTorso(meta, a) {
     var tt = i / PR;
     var yy = ySh + (yBot - ySh) * tt;
     var hwv = rhw[i] * (0.90 + 0.10 * Math.min(1, tt / 0.16));
+    if (i === 0) {
+      var reach = Math.max(Math.abs(a.sh.x - rcx[i]), Math.abs(a.shR.x - rcx[i])) + shW * 0.030;
+      if (reach > hwv) hwv = reach;
+    }
     for (j = 0; j <= PN; j++) {
       var f = j / PN, th = -Math.PI / 2 + Math.PI * f;
       var sinth = Math.sin(th), costh = Math.cos(th);
       var px = rcx[i] + hwv * sinth, py = yy;
       if (i === 0) {
         var dip = Math.exp(-Math.pow(sinth / 0.245, 2));
-        var ax = Math.abs(sinth);
-        var drop = Math.max(0, (ax - 0.45) / 0.55);
-        py = ySh + shW * 0.290 * dip + shW * 0.150 * drop * drop;
+        py = ySh + shW * 0.290 * dip;
       }
       o.pos[k++] = px; o.pos[k++] = py;
       o.uv[k2++] = uMid + uHalf * (2 * f - 1) * 0.780;
@@ -800,6 +802,7 @@ function buildSleeveMesh(meta, a, side, o) {
     if (run && run.width > a.shW * 0.07) {
       half = Math.min(run.width * 0.5 * 0.96, a.shW * 0.140);
       half = Math.max(half, a.shW * 0.062);
+      half = Math.min(half + a.shW * 0.030, a.shW * 0.165);
       outer = run.outer - sd * a.shW * 0.008;
     } else {
       var cxA = sh.x + axis.x * (-a.shW * 0.020 + (L + a.shW * 0.020) * t);

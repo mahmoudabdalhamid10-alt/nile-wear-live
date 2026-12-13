@@ -409,25 +409,31 @@ function bodyEdges(yScreen, padFrac) {
 /* the body's own top edge at one screen column, so the shoulder line of the
    panel sits on him instead of on a guess: no flap above the shoulder, no gap
    below it */
-/* the arm's own horizontal run at one screen row: start at the outermost body
-   pixel on that side and walk inward while the mask stays body. That length is
-   the arm's real thickness, so the sleeve is fitted to it instead of a radius. */
-function armRun(yScreen, side) {
+/* the arm's own horizontal run at one screen row, measured only in the window
+   on that arm's side of the shoulder joint: start at the outermost body pixel in
+   the window and walk inward until the mask stops being body or the window ends.
+   The sleeve is then fitted inside that run, so it cannot poke out past the arm. */
+function armRun(yScreen, side, xInner, xOuter) {
   if (!st.maskData || !st.maskW) return null;
   var w = st.maskW, h = st.maskH, d = st.maskData;
   var v = (yScreen / st.H - st.oy) / st.sy;
   if (v < 0 || v > 1) return null;
   var r = Math.min(h - 1, Math.round(v * h));
-  var base = r * w, i, out = -1;
-  if (side < 0) { for (i = 0; i < w; i++) if (d[base + i] > 140) { out = i; break; } }
-  else { for (i = w - 1; i >= 0; i--) if (d[base + i] > 140) { out = i; break; } }
+  var base = r * w;
+  var sToM = function (x) { return ((st.W - x) / st.W - st.ox) / st.sx * w; };
+  var mToS = function (i) { return st.W - (st.ox + (i / w) * st.sx) * st.W; };
+  var a = Math.round(sToM(xInner)), b = Math.round(sToM(xOuter));
+  var lo = Math.max(0, Math.min(a, b)), hi = Math.min(w - 1, Math.max(a, b)), i;
+  if (hi - lo < 2) return null;
+  var out = -1;
+  if (side > 0) { for (i = lo; i <= hi; i++) if (d[base + i] > 140) { out = i; break; } }
+  else { for (i = hi; i >= lo; i--) if (d[base + i] > 140) { out = i; break; } }
   if (out < 0) return null;
-  var run = 0, step = side < 0 ? 1 : -1, lim = Math.round(w * 0.30);
-  for (i = out; i >= 0 && i < w && run < lim; i += step) {
+  var run = 0, step = side > 0 ? 1 : -1;
+  for (i = out; i >= lo && i <= hi; i += step) {
     if (d[base + i] > 140) run++; else break;
   }
-  var toS = function (idx) { return st.W - (st.ox + (idx / w) * st.sx) * st.W; };
-  return { outer: toS(out), width: Math.abs(toS(out) - toS(out + step * run)) };
+  return { outer: mToS(out), width: Math.abs(mToS(out) - mToS(out + step * run)) };
 }
 
 function bodyTopAt(xScreen, yFrom, yTo) {
@@ -780,21 +786,31 @@ function buildSleeveMesh(meta, a, side, o) {
   var axis = unit(sub(el, sh));
   var armLen = len(sub(el, sh));
   if (!(armLen > a.shW * 0.1)) return false;
+  var sd = side === 'L' ? -1 : 1;
   var L = Math.max(armLen * 0.92, a.shW * 0.36);
-  var R = clamp(a.shW * 0.172, a.shW * 0.115, a.shW * 0.205);
   var uOut = side === 'L' ? 0.035 : 0.965;
   var uIn = side === 'L' ? 0.215 : 0.785;
   var vA = 0.150, vB = 0.478;
   var k = 0, k2 = 0, k3 = 0, i, j;
   for (i = 0; i <= SR; i++) {
     var t = i / SR;
-    var cx = sh.x + axis.x * (-R * 0.45 + (L + R * 0.45) * t);
-    var cy = sh.y + axis.y * (-R * 0.45 + (L + R * 0.45) * t);
-    var rr = R * (1.0 + 0.12 * t);
+    var cy = sh.y + axis.y * (-a.shW * 0.020 + (L + a.shW * 0.020) * t);
+    var run = armRun(cy, sd, sh.x + sd * a.shW * 0.02, sh.x + sd * a.shW * 0.52);
+    var outer, half;
+    if (run && run.width > a.shW * 0.07) {
+      half = Math.min(run.width * 0.5 * 0.96, a.shW * 0.140);
+      half = Math.max(half, a.shW * 0.062);
+      outer = run.outer - sd * a.shW * 0.008;
+    } else {
+      var cxA = sh.x + axis.x * (-a.shW * 0.020 + (L + a.shW * 0.020) * t);
+      half = a.shW * 0.105;
+      outer = cxA + sd * half;
+    }
+    var cx = outer - sd * half;
     for (j = 0; j <= SN; j++) {
       var f = j / SN, th = -Math.PI / 2 + Math.PI * f;
       var sinth = Math.sin(th), costh = Math.cos(th);
-      o.pos[k++] = cx + rr * sinth;
+      o.pos[k++] = cx + half * sinth;
       o.pos[k++] = cy;
       o.uv[k2++] = uOut + (uIn - uOut) * f;
       o.uv[k2++] = vA + (vB - vA) * t;

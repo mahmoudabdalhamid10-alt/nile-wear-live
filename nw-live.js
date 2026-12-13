@@ -211,8 +211,8 @@ var FS_BODY = [
   'uniform sampler2D uGar, uMask, uLum, uVid;',
   'uniform vec2 uRes;',
   'uniform vec4 uXf;',
-  'uniform float uFade, uAvg, uClip, uNeckR;',
-  'uniform vec2 uNeck;',
+  'uniform float uFade, uAvg, uClip, uNeckR, uFlat;',
+  'uniform vec2 uNeck, uBaseUV;',
   'void main(){',
   '  vec4 g = texture2D(uGar, vUV);',
   '  if (g.a < 0.02) discard;',
@@ -234,6 +234,10 @@ var FS_BODY = [
   '  float near = 1.0 - smoothstep(uNeckR * 0.55, uNeckR * 1.7, dn);',
   '  k = mix(k, clamp(k, 0.86, 1.04), near);',
   '  vec3 c = g.rgb * k * vShade;',
+  '  if (uFlat > 0.5) {',
+  '    vec3 base = texture2D(uGar, uBaseUV).rgb;',
+  '    c = base * vShade * 0.72;',
+  '  }',
   '  gl_FragColor = vec4(c, a);',
   '}'
 ].join('\n');
@@ -704,6 +708,8 @@ function bindBodyUniforms(a) {
   gl.uniform1f(progBody.u.uFade, st.garmentFade);
   gl.uniform1f(progBody.u.uAvg, st.avgLum);
   gl.uniform1f(progBody.u.uClip, 1.0);
+  gl.uniform1f(progBody.u.uFlat, 0.0);
+  gl.uniform2f(progBody.u.uBaseUV, 0.5, 0.5);
   var nk = add(a.midSh, mul(a.up, a.shW * 0.16));
   gl.uniform2f(progBody.u.uNeck, nk.x, nk.y);
   gl.uniform1f(progBody.u.uNeckR, a.shW * 0.30);
@@ -757,17 +763,22 @@ function buildTorso(meta, a) {
     var tt = i / PR;
     var yy = ySh + (yBot - ySh) * tt;
     var hwv = rhw[i] * (0.90 + 0.10 * Math.min(1, tt / 0.16));
-    if (i === 0) {
-      var reach = Math.max(Math.abs(a.sh.x - rcx[i]), Math.abs(a.shR.x - rcx[i])) + shW * 0.030;
-      if (reach > hwv) hwv = reach;
-    }
+
     for (j = 0; j <= PN; j++) {
       var f = j / PN, th = -Math.PI / 2 + Math.PI * f;
       var sinth = Math.sin(th), costh = Math.cos(th);
       var px = rcx[i] + hwv * sinth, py = yy;
       if (i === 0) {
         var dip = Math.exp(-Math.pow(sinth / 0.245, 2));
+        /* top edge: corners come down onto the shoulder line so no panel
+           corner overshoots the trapezius, while the neck sides stay high
+           and the front scoop keeps the collar sitting on the neck */
         py = ySh + shW * 0.290 * dip;
+        /* sit the panel's top edge on his own shoulder line: where the body's
+           silhouette starts below the guessed row, pull the vertex down to it,
+           so no corner overshoots the trapezius and no flap lifts off him */
+        var bt = bodyTopAt(px, ySh - shW * 0.14, ySh + shW * 0.42);
+        if (bt !== null && bt > py) py = bt;
       }
       o.pos[k++] = px; o.pos[k++] = py;
       o.uv[k2++] = uMid + uHalf * (2 * f - 1) * 0.780;
@@ -823,17 +834,46 @@ function buildSleeveMesh(meta, a, side, o) {
   return true;
 }
 
+var backPos = null;
 function drawBodyProxy(meta, a) {
-  if (!mTorso) { mTorso = mkMesh(PR, PN); mSlvL = mkMesh(SR, SN); mSlvR = mkMesh(SR, SN); }
+  if (!mTorso) {
+    mTorso = mkMesh(PR, PN); mSlvL = mkMesh(SR, SN); mSlvR = mkMesh(SR, SN);
+    backPos = new Float32Array(Math.max(mTorso.pos.length, mSlvL.pos.length));
+  }
   bindBodyUniforms(a);
   var hasL = false, hasR = false;
+  var cx = a.midSh.x, cyc = (a.midSh.y + mid(a.hipL, a.hipR).y) * 0.5;
+  var meshes = [], i;
+
   if (meta.type !== 'dress') {
     hasL = buildSleeveMesh(meta, a, 'L', mSlvL);
     hasR = buildSleeveMesh(meta, a, 'R', mSlvR);
-    if (hasL) drawMesh(mSlvL);
-    if (hasR) drawMesh(mSlvR);
   }
-  if (buildTorso(meta, a)) drawMesh(mTorso);
+  buildTorso(meta, a);
+
+  /* backing pass: the garment's dilated silhouette filled with its own base
+     colour, so any hole inside the garment reads as dark fabric in shadow
+     instead of his own shirt showing through */
+  gl.uniform1f(progBody.u.uFlat, 1.0);
+  if (hasL) meshes.push(mSlvL);
+  if (hasR) meshes.push(mSlvR);
+  meshes.push(mTorso);
+  for (i = 0; i < meshes.length; i++) {
+    var o = meshes[i], keep = o.pos;
+    for (var v = 0; v < keep.length; v += 2) {
+      backPos[v] = cx + (keep[v] - cx) * 1.020;
+      backPos[v + 1] = cyc + (keep[v + 1] - cyc) * 1.012;
+    }
+    o.pos = backPos;
+    drawMesh(o);
+    o.pos = keep;
+  }
+
+  /* the garment itself */
+  gl.uniform1f(progBody.u.uFlat, 0.0);
+  if (hasL) drawMesh(mSlvL);
+  if (hasR) drawMesh(mSlvR);
+  drawMesh(mTorso);
 }
 
 /* ---------- mask + luminance ---------- */

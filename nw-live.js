@@ -211,7 +211,8 @@ var FS_BODY = [
   'uniform sampler2D uGar, uMask, uLum, uVid;',
   'uniform vec2 uRes;',
   'uniform vec4 uXf;',
-  'uniform float uFade, uAvg, uClip;',
+  'uniform float uFade, uAvg, uClip, uNeckR;',
+  'uniform vec2 uNeck;',
   'void main(){',
   '  vec4 g = texture2D(uGar, vUV);',
   '  if (g.a < 0.02) discard;',
@@ -229,6 +230,9 @@ var FS_BODY = [
   '  vec3 vc = texture2D(uVid, uv).rgb;',
   '  float l = dot(vc, vec3(0.299, 0.587, 0.114));',
   '  float k = clamp(1.0 + (l / max(uAvg, 0.05) - 1.0) * 2.5, 0.30, 2.0);',
+  '  float dn = distance(vP, uNeck);',
+  '  float near = 1.0 - smoothstep(uNeckR * 0.55, uNeckR * 1.7, dn);',
+  '  k = mix(k, clamp(k, 0.86, 1.04), near);',
   '  vec3 c = g.rgb * k * vShade;',
   '  gl_FragColor = vec4(c, a);',
   '}'
@@ -405,6 +409,27 @@ function bodyEdges(yScreen, padFrac) {
 /* the body's own top edge at one screen column, so the shoulder line of the
    panel sits on him instead of on a guess: no flap above the shoulder, no gap
    below it */
+/* the arm's own horizontal run at one screen row: start at the outermost body
+   pixel on that side and walk inward while the mask stays body. That length is
+   the arm's real thickness, so the sleeve is fitted to it instead of a radius. */
+function armRun(yScreen, side) {
+  if (!st.maskData || !st.maskW) return null;
+  var w = st.maskW, h = st.maskH, d = st.maskData;
+  var v = (yScreen / st.H - st.oy) / st.sy;
+  if (v < 0 || v > 1) return null;
+  var r = Math.min(h - 1, Math.round(v * h));
+  var base = r * w, i, out = -1;
+  if (side < 0) { for (i = 0; i < w; i++) if (d[base + i] > 140) { out = i; break; } }
+  else { for (i = w - 1; i >= 0; i--) if (d[base + i] > 140) { out = i; break; } }
+  if (out < 0) return null;
+  var run = 0, step = side < 0 ? 1 : -1, lim = Math.round(w * 0.30);
+  for (i = out; i >= 0 && i < w && run < lim; i += step) {
+    if (d[base + i] > 140) run++; else break;
+  }
+  var toS = function (idx) { return st.W - (st.ox + (idx / w) * st.sx) * st.W; };
+  return { outer: toS(out), width: Math.abs(toS(out) - toS(out + step * run)) };
+}
+
 function bodyTopAt(xScreen, yFrom, yTo) {
   if (!st.maskData || !st.maskW) return null;
   var w = st.maskW, h = st.maskH, d = st.maskData;
@@ -662,7 +687,7 @@ function mkMesh(rows, cols) {
   o.idxBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.idxBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, o.idx, gl.STATIC_DRAW);
   return o;
 }
-function bindBodyUniforms() {
+function bindBodyUniforms(a) {
   gl.useProgram(progBody.p);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texGar); gl.uniform1i(progBody.u.uGar, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texMask); gl.uniform1i(progBody.u.uMask, 1);
@@ -673,6 +698,9 @@ function bindBodyUniforms() {
   gl.uniform1f(progBody.u.uFade, st.garmentFade);
   gl.uniform1f(progBody.u.uAvg, st.avgLum);
   gl.uniform1f(progBody.u.uClip, 1.0);
+  var nk = add(a.midSh, mul(a.up, a.shW * 0.16));
+  gl.uniform2f(progBody.u.uNeck, nk.x, nk.y);
+  gl.uniform1f(progBody.u.uNeckR, a.shW * 0.30);
 }
 function drawMesh(o) {
   gl.bindBuffer(gl.ARRAY_BUFFER, o.posBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, o.pos);
@@ -750,7 +778,6 @@ function buildSleeveMesh(meta, a, side, o) {
   var el = side === 'L' ? a.el : a.elR;
   if (!sh || !el || sh.vis < 0.15 || el.vis < 0.15) return false;
   var axis = unit(sub(el, sh));
-  var nx = -axis.y, ny = axis.x;
   var armLen = len(sub(el, sh));
   if (!(armLen > a.shW * 0.1)) return false;
   var L = Math.max(armLen * 0.92, a.shW * 0.36);
@@ -767,8 +794,8 @@ function buildSleeveMesh(meta, a, side, o) {
     for (j = 0; j <= SN; j++) {
       var f = j / SN, th = -Math.PI / 2 + Math.PI * f;
       var sinth = Math.sin(th), costh = Math.cos(th);
-      o.pos[k++] = cx + nx * rr * sinth;
-      o.pos[k++] = cy + ny * rr * sinth;
+      o.pos[k++] = cx + rr * sinth;
+      o.pos[k++] = cy;
       o.uv[k2++] = uOut + (uIn - uOut) * f;
       o.uv[k2++] = vA + (vB - vA) * t;
       o.shade[k3++] = 0.58 + 0.46 * Math.pow(Math.max(costh, 0), 0.55);
@@ -779,7 +806,7 @@ function buildSleeveMesh(meta, a, side, o) {
 
 function drawBodyProxy(meta, a) {
   if (!mTorso) { mTorso = mkMesh(PR, PN); mSlvL = mkMesh(SR, SN); mSlvR = mkMesh(SR, SN); }
-  bindBodyUniforms();
+  bindBodyUniforms(a);
   var hasL = false, hasR = false;
   if (meta.type !== 'dress') {
     hasL = buildSleeveMesh(meta, a, 'L', mSlvL);

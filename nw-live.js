@@ -1170,6 +1170,79 @@ async function startCamera() {
   requestAnimationFrame(loop);
 }
 
+/* ---------- realistic still (hybrid) ----------
+   one tap sends the camera frame and the chosen garment to a try-on model
+   running on a free GPU the user started himself; the wait is counted out
+   loud so a cold model load does not read as a hang. */
+var API_KEY = 'nw.api', busyReal = false;
+function apiUrl() {
+  try {
+    var q = new URLSearchParams(location.search).get('api');
+    if (q) { localStorage.setItem(API_KEY, q); return q; }
+  } catch (e) { }
+  try { return localStorage.getItem(API_KEY) || ''; } catch (e) { return ''; }
+}
+function setApiUrl(u) { try { u ? localStorage.setItem(API_KEY, u) : localStorage.removeItem(API_KEY); } catch (e) { } }
+
+function camFrame() {
+  var v = $('cam');
+  if (!v || !v.videoWidth) return '';
+  var w = Math.min(768, v.videoWidth);
+  var h = Math.round(v.videoHeight * w / v.videoWidth);
+  var c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(v, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', 0.9);
+}
+function garmentShot() { return SRC[st.cur] || ''; }
+function categoryOf(name) { var m = META[name]; return m && m.type === 'dress' ? 'one-pieces' : 'tops'; }
+
+function shotShow(msg) { var e = $('shot'); e.hidden = false; e.classList.add('waiting'); $('shotMsg').textContent = msg; }
+function shotHide() { $('shot').hidden = true; $('shotImg').removeAttribute('src'); }
+function shotMsg(t) { $('shotMsg').textContent = t; }
+
+function askUrl() {
+  var u = window.prompt('الصق لينك النوتبوك هنا (بيظهر في آخر سطر لما تشغّله، بيبدأ بـ https://):', apiUrl() || '');
+  if (u === null) return;
+  u = u.trim();
+  if (!u) { setApiUrl(''); return; }
+  if (!/^https?:\/\//i.test(u)) { alert('اللينك لازم يبدأ بـ https://'); return; }
+  setApiUrl(u);
+  runRealistic();
+}
+
+async function runRealistic() {
+  if (busyReal) return;
+  var base = apiUrl();
+  if (!base) { askUrl(); return; }
+  var frame = camFrame();
+  if (!frame) { shotShow('الكاميرا لسه مش جاهزة.'); return; }
+  busyReal = true; $('realBtn').disabled = true;
+  var t0 = Date.now();
+  shotShow('بوصّل للسيرفر…');
+  var iv = setInterval(function () {
+    shotMsg('بيشتغل… ' + Math.round((Date.now() - t0) / 1000) + ' ثانية');
+  }, 250);
+  try {
+    var r = await fetch(base.replace(/\/+$/, '') + '/tryon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ person: frame, garment: garmentShot(), category: categoryOf(st.cur) })
+    });
+    var j = null;
+    try { j = await r.json(); } catch (e) { j = null; }
+    if (!r.ok || !j || !j.image) throw new Error((j && j.error) || ('HTTP ' + r.status));
+    var secs = Math.round((Date.now() - t0) / 1000);
+    $('shotImg').src = j.image;
+    $('shot').classList.remove('waiting');
+    shotMsg('خلصت في ' + secs + ' ثانية');
+  } catch (e) {
+    shotMsg('السيرفر مش راد. افتح النوتبوك تاني والصق اللينك الجديد.');
+  } finally {
+    clearInterval(iv); busyReal = false; $('realBtn').disabled = false;
+  }
+}
+
 async function afterCamera() {
   try {
     await initPose();
@@ -1186,6 +1259,9 @@ function recallCam() { try { return localStorage.getItem('nw.cam') === '1'; } ca
 
 async function boot() {
   buildStrip();
+  if ($('realBtn')) $('realBtn').onclick = runRealistic;
+  if ($('shotClose')) $('shotClose').onclick = shotHide;
+  if ($('shotUrl')) $('shotUrl').onclick = askUrl;
   try {
     initGL();
   } catch (e) {

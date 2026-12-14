@@ -747,11 +747,11 @@ function buildTorso(meta, a) {
     var cx = a.midSh.x, hw = shW * 0.50;
     if (e && (e.x1 - e.x0) > shW * 0.18) {
       cx = (e.x0 + e.x1) * 0.5;
-      hw = Math.min((e.x1 - e.x0) * 0.5 * 1.26, shW * 0.620);
+      hw = Math.min((e.x1 - e.x0) * 0.5 * 1.02, shW * 0.600);
     }
     rcx[i] = cx; rhw[i] = hw;
   }
-  var tmp = new Float32Array(PR + 1), minHW = shW * 0.505;
+  var tmp = new Float32Array(PR + 1), minHW = shW * 0.420;
   for (i = 0; i <= PR; i++) {
     var lo = Math.max(0, i - 2), hi = Math.min(PR, i + 2), n = 0;
     for (j = lo; j <= hi; j++) tmp[n++] = rhw[j];
@@ -762,7 +762,7 @@ function buildTorso(meta, a) {
   for (i = 0; i <= PR; i++) {
     var tt = i / PR;
     var yy = ySh + (yBot - ySh) * tt;
-    var hwv = rhw[i] * (0.90 + 0.10 * Math.min(1, tt / 0.16));
+    var hwv = rhw[i] * (0.965 + 0.035 * Math.min(1, tt / 0.12));
 
     for (j = 0; j <= PN; j++) {
       var f = j / PN, th = -Math.PI / 2 + Math.PI * f;
@@ -916,10 +916,55 @@ function updateLum(v) {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 8, 8, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, out);
 }
 
-/* ---------- garment texture ---------- */
-var garImgs = {};
+/* ---------- garment texture ----------
+   every garment's texture is decoded and uploaded once at boot, so tapping a
+   thumbnail is a texture swap on the next frame: no decode, no upload, no
+   spinner, no reload. */
+var garImgs = {}, garTex = {}, garReady = {};
+function preloadGarments() {
+  ORDER.forEach(function (name) {
+    if (!SRC[name]) return;
+    var img = new Image();
+    img.decoding = 'async';
+    img.src = SRC[name];
+    garImgs[name] = img;
+    var t = tex();
+    var up = function () {
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        garTex[name] = t; garReady[name] = true;
+        if (st.cur === name) texGar = t;
+      } catch (e) { }
+    };
+    if (img.complete && img.naturalWidth) up();
+    else if (img.decode) img.decode().then(up).catch(function () { });
+    else img.onload = up;
+  });
+}
+function chipState(name) {
+  var chips = document.querySelectorAll('.chip');
+  for (var i = 0; i < chips.length; i++) {
+    chips[i].setAttribute('aria-pressed', String(chips[i].dataset.name === name));
+  }
+}
 function loadGarment(name) {
   st.cur = name;
+  chipState(name);
+  var meta = META[name];
+  if (meta) {
+    var pad = (meta.shR[0] - meta.shL[0]) * 0.06;
+    var u0 = meta.shL[0] + pad, u1 = meta.shR[0] - pad, v0 = meta.collar[1], v1 = meta.hemC[1];
+    var k = 0;
+    for (var jj = 0; jj <= NY; jj++) for (var ii = 0; ii <= NX; ii++) {
+      st.meshUV[k++] = u0 + (u1 - u0) * ii / NX;
+      st.meshUV[k++] = v0 + (v1 - v0) * jj / NY;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufMeshUV);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, st.meshUV);
+  }
+  if (garReady[name]) { texGar = garTex[name]; st.garmentFade = 0; return; }
   var img = garImgs[name];
   if (!img) {
     img = new Image();
@@ -933,23 +978,8 @@ function loadGarment(name) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     st.garmentFade = 0;
   };
-  var meta = META[name];
-  if (meta) {
-    var pad = (meta.shR[0] - meta.shL[0]) * 0.06;
-    var u0 = meta.shL[0] + pad, u1 = meta.shR[0] - pad, v0 = meta.collar[1], v1 = meta.hemC[1];
-    var k = 0;
-    for (var jj = 0; jj <= NY; jj++) for (var ii = 0; ii <= NX; ii++) {
-      st.meshUV[k++] = u0 + (u1 - u0) * ii / NX;
-      st.meshUV[k++] = v0 + (v1 - v0) * jj / NY;
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufMeshUV);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, st.meshUV);
-  }
   if (img.complete && img.naturalWidth) apply();
   else img.decode ? img.decode().then(apply).catch(function () { }) : (img.onload = apply);
-  Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (c) {
-    c.setAttribute('aria-pressed', String(c.dataset.name === name));
-  });
 }
 
 /* ---------- pose ---------- */
@@ -1140,6 +1170,20 @@ async function startCamera() {
   requestAnimationFrame(loop);
 }
 
+async function afterCamera() {
+  try {
+    await initPose();
+  } catch (e) {
+    gate('مش عارفين نحمّل محرك التتبع. اتأكد من النت وجرّب تحديث الصفحة.', null);
+    return;
+  }
+  st.ready = true;
+  gate(null);
+}
+
+function rememberCam() { try { localStorage.setItem('nw.cam', '1'); } catch (e) { } }
+function recallCam() { try { return localStorage.getItem('nw.cam') === '1'; } catch (e) { return false; } }
+
 async function boot() {
   buildStrip();
   try {
@@ -1153,29 +1197,39 @@ async function boot() {
   window.addEventListener('resize', sizeCanvas);
   window.addEventListener('orientationchange', function () { setTimeout(sizeCanvas, 250); });
 
+  try { preloadGarments(); } catch (e) { }
+  try { loadGarment(ORDER[0]); } catch (e) { }
+
+  /* the camera opens by itself once this browser has been granted it before.
+     A browser never opens a camera without a gesture on the very first visit,
+     so that one time we keep a single button; after that it is remembered. */
+  var perm = 'unknown';
   try {
-    loadGarment(ORDER[0]);
+    if (navigator.permissions && navigator.permissions.query) {
+      var ps = await navigator.permissions.query({ name: 'camera' });
+      perm = ps.state;
+    }
   } catch (e) { }
 
   gate('بنجهز المراية…', null);
-  try {
-    await startCamera();
-  } catch (e) {
-    gate('عشان تجرب التيشيرت محتاجين إذن الكاميرا. دوس تحت ووافق على الكاميرا.', 'افتح الكاميرا');
-    $('gateBtn').onclick = async function () {
-      gate('بنجهز المراية…', null);
-      try { await startCamera(); } catch (err) { gate('الكاميرا مقفولة من إعدادات المتصفح.', 'جرّب تاني'); }
-    };
-    return;
+  var started = false;
+  if (perm === 'granted' || recallCam()) {
+    try { await startCamera(); started = true; rememberCam(); } catch (e) { started = false; }
   }
-  try {
-    await initPose();
-  } catch (e) {
-    gate('مش عارفين نحمّل محرك التتبع. اتأكد من النت وجرّب تحديث الصفحة.', null);
-    return;
-  }
-  st.ready = true;
-  gate(null);
+  if (started) { await afterCamera(); return; }
+
+  gate('عشان تجرب التيشيرت محتاجين إذن الكاميرا. دوس تحت ووافق على الكاميرا.', 'افتح الكاميرا');
+  $('gateBtn').onclick = async function () {
+    gate('بنجهز المراية…', null);
+    try {
+      await startCamera();
+    } catch (err) {
+      gate('الكاميرا مقفولة من إعدادات المتصفح.', 'جرّب تاني');
+      return;
+    }
+    rememberCam();
+    await afterCamera();
+  };
 }
 
 boot();

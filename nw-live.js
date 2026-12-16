@@ -38,6 +38,7 @@ var FORCE_SEG = /[?&]seg=1/.test(location.search);
 
 /* ---------------------------------------------------------------- state */
 var st = {
+  t0: (typeof performance !== 'undefined' ? performance.now() : 0),
   ready: false, running: false, cur: ORDER[0] || 'black',
   W: 0, H: 0, dpr: 1,
   vidW: 0, vidH: 0, vox: 0, voy: 0, vsx: 1, vsy: 1,   // video cover-fit, px
@@ -94,6 +95,7 @@ function prog(vs, fs, attrs) {
   gl.bindAttribLocation(p, 0, attrs[0]);
   if (attrs[1]) gl.bindAttribLocation(p, 1, attrs[1]);
   if (attrs[2]) gl.bindAttribLocation(p, 2, attrs[2]);
+  if (attrs[3]) gl.bindAttribLocation(p, 3, attrs[3]);
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   var o = { p: p, u: {} };
@@ -139,20 +141,25 @@ var VS_MESH = [
   'attribute vec2 aPos;',
   'attribute vec2 aUV;',
   'attribute float aShade;',
+  'attribute float aQ;',
   'uniform vec2 uRes;',
-  'varying vec2 vP; varying vec2 vUV; varying float vShade;',
+  'uniform vec3 uFit;',            // cx, cy, scale (0 = identity)
+  'varying vec2 vP; varying vec2 vUV; varying float vShade; varying float vQ;',
   'void main(){',
-  '  vP = aPos; vUV = aUV; vShade = aShade;',
-  '  vec2 n = aPos / uRes;',
+  '  vec2 p = aPos;',
+  '  if (uFit.z > 0.0) p = uFit.xy + (aPos - uFit.xy) * uFit.z;',
+  '  vP = p; vUV = aUV; vShade = aShade; vQ = aQ;',
+  '  vec2 n = p / uRes;',
   '  gl_Position = vec4(n.x * 2.0 - 1.0, 1.0 - n.y * 2.0, 0.0, 1.0);',
   '}'
 ].join('\n');
 
 var FS_GAR = HEAD + [
   'uniform sampler2D uGar, uMask, uVidTex, uLum;',
-  'uniform float uFade, uAvg, uHasMask;',
+  'uniform float uFade, uAvg, uHasMask, uShadow;',
+  'uniform vec3 uGain;',
   'uniform vec4 uNeck;',          // cx, cy, rx, ry in px — safety cut
-  'varying vec2 vUV; varying float vShade;',
+  'varying vec2 vUV; varying float vShade; varying float vQ;',
   'void main(){',
   '  vec4 g = texture2D(uGar, vUV);',
   '  if (g.a < 0.02) discard;',
@@ -161,13 +168,24 @@ var FS_GAR = HEAD + [
   '  float body = smoothstep(0.22, 0.72, m);',
   '  float nd = length(vec2((vP.x - uNeck.x) / uNeck.z, (vP.y - uNeck.y) / uNeck.w));',
   '  float neck = smoothstep(0.92, 1.18, nd);',
-  '  float a = g.a * body * neck * uFade;',
+  '  float edge = smoothstep(1.000, 0.982, abs(vQ));',
+  '  float side = smoothstep(1.00, 0.86, abs(vQ));',
+  '  if (uShadow > 0.5) {',
+  '    float sa = 0.34 * body * uFade * (1.0 - smoothstep(0.55, 1.0, abs(vQ)));',
+  '    if (sa < 0.01) discard;',
+  '    gl_FragColor = vec4(0.0, 0.0, 0.0, sa);',
+  '    return;',
+  '  }',
+  '  float a = g.a * body * neck * uFade * edge;',
   '  if (a < 0.012) discard;',
   '  vec3 vc = texture2D(uVidTex, uv).rgb;',
   '  float l = dot(vc, vec3(0.299, 0.587, 0.114));',
   '  float lo = texture2D(uLum, uv).r;',
   '  float k = clamp(1.0 + (l - lo) * 1.7, 0.74, 1.34);',
-  '  gl_FragColor = vec4(g.rgb * vShade * k, a);',
+  '  float arc = sqrt(max(0.0, 1.0 - vQ * vQ));',
+  '  vec3 c = g.rgb * uGain * vShade * k * mix(0.74, 1.0, side);',
+  '  c += vec3(pow(arc, 3.0) * (0.075 + 0.045 * (1.0 - clamp(vUV.y * 1.15, 0.0, 1.0))) * uGain);',
+  '  gl_FragColor = vec4(c, a);',
   '}'
 ].join('\n');
 
@@ -189,7 +207,7 @@ function initGL() {
   gl = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
   if (!gl) throw new Error('no webgl');
   P_VID  = prog(VS_QUAD, FS_VID, ['aPos']);
-  P_GAR  = prog(VS_MESH, FS_GAR, ['aPos', 'aUV', 'aShade']);
+  P_GAR  = prog(VS_MESH, FS_GAR, ['aPos', 'aUV', 'aShade', 'aQ']);
   P_OVER = prog(VS_QUAD, FS_OVER, ['aPos']);
 
   bufQuad = gl.createBuffer();
@@ -210,7 +228,7 @@ function initGL() {
 function mkMesh(rows, cols) {
   var n = (rows + 1) * (cols + 1);
   var o = { rows: rows, cols: cols,
-    pos: new Float32Array(n * 2), uv: new Float32Array(n * 2), shade: new Float32Array(n) };
+    pos: new Float32Array(n * 2), uv: new Float32Array(n * 2), shade: new Float32Array(n), q: new Float32Array(n) };
   var idx = new Uint16Array(rows * cols * 6), m = 0;
   for (var i = 0; i < rows; i++) for (var j = 0; j < cols; j++) {
     var A = i * (cols + 1) + j, B = A + 1, C = A + cols + 1, D = C + 1;
@@ -220,6 +238,7 @@ function mkMesh(rows, cols) {
   o.posBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.posBuf); gl.bufferData(gl.ARRAY_BUFFER, o.pos, gl.DYNAMIC_DRAW);
   o.uvBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.uvBuf); gl.bufferData(gl.ARRAY_BUFFER, o.uv, gl.DYNAMIC_DRAW);
   o.shadeBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.shadeBuf); gl.bufferData(gl.ARRAY_BUFFER, o.shade, gl.DYNAMIC_DRAW);
+  o.qBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.qBuf); gl.bufferData(gl.ARRAY_BUFFER, o.q, gl.DYNAMIC_DRAW);
   o.idxBuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.idxBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   return o;
 }
@@ -230,9 +249,11 @@ function drawMesh(o) {
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ARRAY_BUFFER, o.shadeBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, o.shade);
   gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.qBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, o.q);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.idxBuf);
   gl.drawElements(gl.TRIANGLES, o.idxCount, gl.UNSIGNED_SHORT, 0);
-  gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+  gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2); gl.disableVertexAttribArray(3);
 }
 
 /* -------------------------------------------------- video -> screen */
@@ -332,7 +353,7 @@ function buildTorso(a, meta) {
      land on him; the collar gets its own strip */
   var vBodyTop = Math.min(0.42, meta.shL[1] + 0.10);
   var vBodyBot = meta.type === 'dress' ? Math.min(0.985, meta.hemC[1] - 0.02) : Math.min(0.985, meta.hemC[1] - 0.06);
-  var yTopC = a.midSh.y - shW * 0.145;                     // neck base, centre column
+  var yTopC = a.midSh.y - shW * 0.170;                     // neck base, centre column
   var yTopS = a.midSh.y + shW * 0.025;                     // shoulder tip height
   var yBot = meta.type === 'dress'
     ? mid(a.knL, a.knR).y - shW * 0.10
@@ -369,12 +390,16 @@ function buildTorso(a, meta) {
       } else {
         y = yRow;
       }
+      if (i === R) y += shW * 0.022 * (1 - q * q);
       o.pos[k++] = x; o.pos[k++] = y;
       if (i === 0) a.topRow[j] = { x: x, y: y };
       var arc = Math.sqrt(Math.max(0, 1 - q * q));
       o.uv[k2++] = clamp(uMid + q * uHalf + uShift * (1 - Math.abs(q)), 0, 1);
       o.uv[k2++] = lerp(vBodyTop, vBodyBot, t);
-      o.shade[k3++] = (0.80 + 0.26 * arc) * (1 - 0.10 * t * t);
+      o.q[k3] = q;
+      o.shade[k3++] = (0.80 + 0.26 * arc)
+        * (0.88 + 0.12 * sstep(0, 0.14, t))          /* shadow under the collar */
+        * (1 - 0.09 * sstep(0.86, 1.0, t));           /* contact shadow at the hem */
     }
   }
 }
@@ -387,18 +412,19 @@ function buildCollar(a, meta) {
   var u0 = meta.shL[0] + (meta.shR[0] - meta.shL[0]) * 0.055;
   var u1 = meta.shR[0] - (meta.shR[0] - meta.shL[0]) * 0.055;
   var v0 = Math.max(0.0, meta.collar[1]);
-  var v1 = Math.min(0.30, meta.collar[1] + 0.11);
-  var dy = shW * 0.062;
+  var v1 = Math.min(0.34, meta.collar[1] + 0.15);
+  var dy = shW * 0.082;
   var k = 0, k2 = 0, k3 = 0;
   for (var i = 0; i <= 1; i++) {
     for (var j = 0; j <= S; j++) {
       var p = a.topRow[Math.round(j / S * (a.topRow.length - 1))];
       var q = j / S * 2 - 1;
       o.pos[k++] = p.x + q * shW * 0.012 * i;
-      o.pos[k++] = p.y + dy * i + Math.abs(q) * dy * 0.25 * i;
+      o.pos[k++] = p.y - shW * 0.045 * (1 - i) + dy * i + Math.abs(q) * dy * 0.25 * i;
       o.uv[k2++] = lerp(u0, u1, j / S);
       o.uv[k2++] = lerp(v0, v1, i);
-      o.shade[k3++] = i === 0 ? 0.94 : 0.86;
+      o.q[k3] = q * 0.6;
+      o.shade[k3++] = (i === 0 ? 0.95 : 0.86);
     }
   }
 }
@@ -417,19 +443,20 @@ function buildSleeve(a, meta, side) {
   var uIn = side < 0 ? meta.shL[0] : meta.shR[0];
   var uOut = side < 0 ? meta.endL[0] : meta.endR[0];
   var uSpan = uOut - uIn;
-  var uA = uIn + uSpan * 0.46, uB = uIn + uSpan * 0.62;
-  var vTop = (side < 0 ? meta.shL[1] : meta.shR[1]) + 0.16;
-  var vBot = (side < 0 ? meta.endL[1] : meta.endR[1]) - 0.12;
+  var uMidS = (meta.shL[0] + meta.shR[0]) * 0.5;
+  var uA = uMidS - 0.055, uB = uMidS + 0.055;
+  var vTop = Math.min(0.55, meta.shL[1] + 0.20);
+  var vBot = Math.min(0.80, vTop + 0.10);
   var corner = a.topRow[sd < 0 ? 0 : a.topRow.length - 1];
   var y0 = corner ? corner.y : a.midSh.y;
   var armLen = len(sub(el, sh));
   var k = 0, k2 = 0, k3 = 0;
   for (var i = 0; i <= R; i++) {
     var t = i / R;
-    var y = y0 + shW * 0.50 * t;
+    var y = y0 + shW * 0.545 * t;
     var e2 = bodyEdges(y, 0);
     var ax = lerp(sh.x, el.x, 0.15 + 0.70 * t);
-    var xOut = e2 ? (sd < 0 ? Math.max(e2.x0, a.midSh.x - shW * 0.80) : Math.min(e2.x1, a.midSh.x + shW * 0.80))
+    var xOut = e2 ? (sd < 0 ? Math.max(e2.x0, a.midSh.x - shW * 0.88) : Math.min(e2.x1, a.midSh.x + shW * 0.88))
                   : ax + sd * shW * 0.20;
     if (sd < 0) { if (xOut > ax - shW * 0.10) xOut = ax - shW * 0.10; }
     else { if (xOut < ax + shW * 0.10) xOut = ax + shW * 0.10; }
@@ -441,7 +468,8 @@ function buildSleeve(a, meta, side) {
       o.pos[k++] = y + Math.abs(2 * q - 1) * shW * 0.012;
       o.uv[k2++] = lerp(uA, uB, q);
       o.uv[k2++] = lerp(vTop, vBot, t);
-      o.shade[k3++] = 0.94 - 0.10 * t - 0.05 * q;
+      o.q[k3] = (q * 2 - 1) * 0.72;                   /* keep the cap's outer edge soft */
+      o.shade[k3++] = (0.94 - 0.10 * t - 0.05 * q) * (0.90 + 0.10 * sstep(0, 0.25, t));
     }
   }
 }
@@ -469,12 +497,14 @@ function updateLum(n) {
   if (n % 3) return;
   try {
     lumCtx.drawImage(video, 0, 0, 24, 24);
-    var d = lumCtx.getImageData(0, 0, 24, 24).data, sum = 0;
+    var d = lumCtx.getImageData(0, 0, 24, 24).data, sum = 0, rr = 0, gg = 0, bb = 0;
     for (var i = 0, j = 0; i < d.length; i += 4, j++) {
       var v = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-      lumData[j] = v; sum += v;
+      lumData[j] = v; sum += v; rr += d[i]; gg += d[i + 1]; bb += d[i + 2];
     }
     st.avg = sum / (24 * 24) / 255;
+    var n = 24 * 24;
+    st.sceneRGB = [rr / n, gg / n, bb / n];
     gl.bindTexture(gl.TEXTURE_2D, texLum);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 24, 24, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, lumData);
   } catch (e) { }
@@ -532,10 +562,12 @@ function drawFrame() {
   var a = st.lmSmooth ? anchors() : null;
   var meta = META[st.cur] || META[ORDER[0]];
   if (a && meta && st.fade > 0.01) {
+    var cx0 = a.midSh.x, cy0 = a.midSh.y + a.shW * 0.10;
     buildTorso(a, meta);
     st.tpos = mTorso.pos; st.trows = mTorso.rows; st.tcols = mTorso.cols;
     var sleeveOk = meta.type !== 'dress';
     if (sleeveOk) { buildSleeve(a, meta, -1); buildSleeve(a, meta, 1); }
+    buildCollar(a, meta);
 
     gl.useProgram(P_GAR.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texGar); gl.uniform1i(P_GAR.u.uGar, 0);
@@ -547,11 +579,31 @@ function drawFrame() {
     gl.uniform1f(P_GAR.u.uFade, st.fade);
     gl.uniform1f(P_GAR.u.uAvg, st.avg);
     gl.uniform1f(P_GAR.u.uHasMask, st.hasMask ? 1 : 0);
+    var gain = [1, 1, 1];
+    if (st.sceneRGB && st.garRGB) {
+      var sl = 0.299 * st.sceneRGB[0] + 0.587 * st.sceneRGB[1] + 0.114 * st.sceneRGB[2];
+      var gl2 = 0.299 * st.garRGB[0] + 0.587 * st.garRGB[1] + 0.114 * st.garRGB[2];
+      if (sl > 8 && gl2 > 8) {
+        for (var ci = 0; ci < 3; ci++) {
+          var t = (st.sceneRGB[ci] / sl) / (st.garRGB[ci] / gl2);
+          gain[ci] = clamp(1 + (t - 1) * 0.55, 0.88, 1.14);
+        }
+      }
+    }
+    gl.uniform3f(P_GAR.u.uGain, gain[0], gain[1], gain[2]);
+    /* contact shadow: the same panels, a hair larger, in black, so the fabric
+       sits on the body instead of floating on it */
+    gl.uniform1f(P_GAR.u.uShadow, 1.0);
+    gl.uniform3f(P_GAR.u.uFit, cx0, cy0, 1.0 + 3.2 / Math.max(60, a.shW));
+    drawMesh(mTorso);
+    if (sleeveOk) { if (mSlvL.shade[0] >= 0) drawMesh(mSlvL); if (mSlvR.shade[0] >= 0) drawMesh(mSlvR); }
+    if (mCollar.shade[0] >= 0) drawMesh(mCollar);
+    gl.uniform1f(P_GAR.u.uShadow, 0.0);
+    gl.uniform3f(P_GAR.u.uFit, 0.0, 0.0, 0.0);
     var neck = add(a.midSh, mul(a.up, a.shW * 0.05));
     gl.uniform4f(P_GAR.u.uNeck, neck.x, neck.y, a.shW * 0.001, a.shW * 0.001);
     drawMesh(mTorso);
     if (sleeveOk) { if (mSlvL.shade[0] >= 0) drawMesh(mSlvL); if (mSlvR.shade[0] >= 0) drawMesh(mSlvR); }
-    buildCollar(a, meta);
     if (mCollar.shade[0] >= 0) drawMesh(mCollar);
 
     /* person's own skin and hair back on top: hands, forearms, neck */
@@ -584,18 +636,39 @@ async function forceCpuModel() {
     landmarker = lm; st.inferN = 0;
   } catch (e) { }
 }
+/* the model is 6MB: keep it in the browser's cache so the second open is
+   instant instead of re-downloading it */
+async function cachedModel(url, tag) {
+  if (!('caches' in window)) return url;
+  try {
+    var c = await caches.open('nw-models-2');
+    var hit = await c.match(url);
+    if (hit) { st['cache_' + tag] = 'hit'; return URL.createObjectURL(await hit.blob()); }
+    var res = await fetch(url, { mode: 'cors' });
+    if (!res.ok) return url;
+    var blob = await res.clone().blob();
+    try { await c.put(url, res); } catch (e) { }
+    st['cache_' + tag] = 'miss';
+    return URL.createObjectURL(blob);
+  } catch (e) { st['cache_' + tag] = 'fail'; return url; }
+}
+async function makePose(files, mod, delegate, modelPath) {
+  return mod.PoseLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: modelPath, delegate: delegate },
+    runningMode: 'VIDEO', numPoses: 1, outputSegmentationMasks: true,
+    minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5
+  });
+}
 async function loadModels() {
   var mod = await import(VISION + '/vision_bundle.mjs');
   var files = await mod.FilesetResolver.forVisionTasks(VISION + '/wasm');
   visionMod = mod; visionFiles = files;
   var prefer = FORCE_CPU ? ['CPU'] : ['GPU', 'CPU'];
+  var mp = await cachedModel(M_POSE, 'pose');
   for (var i = 0; i < prefer.length; i++) {
     try {
-      landmarker = await mod.PoseLandmarker.createFromOptions(files, {
-        baseOptions: { modelAssetPath: M_POSE, delegate: prefer[i] },
-        runningMode: 'VIDEO', numPoses: 1, outputSegmentationMasks: true,
-        minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5
-      });
+      try { landmarker = await makePose(files, mod, prefer[i], mp); }
+      catch (e2) { if (mp !== M_POSE) landmarker = await makePose(files, mod, prefer[i], M_POSE); else throw e2; }
       st.delegate = prefer[i];
       break;
     } catch (e) { st.delegate = prefer[i] + ':fail'; }
@@ -607,8 +680,9 @@ async function loadModels() {
 async function loadSegmenter() {
   if (NO_SEG || !visionMod || segmenter) return;
   try {
+    var ms = await cachedModel(M_SEG, 'seg');
     segmenter = await visionMod.ImageSegmenter.createFromOptions(visionFiles, {
-      baseOptions: { modelAssetPath: M_SEG, delegate: st.delegate === 'GPU' ? 'GPU' : 'CPU' },
+      baseOptions: { modelAssetPath: ms, delegate: st.delegate === 'GPU' ? 'GPU' : 'CPU' },
       runningMode: 'VIDEO', outputCategoryMask: true, outputConfidenceMasks: false
     });
     st.segReady = true;
@@ -669,7 +743,13 @@ function loop(now) {
     }
   }
   var want = (st.lm && st.lost < 20 && now - st.lmAt < 900) ? 1 : 0;
-  st.fade = clamp(st.fade + (want - st.fade) * 0.22, 0, 1);
+  if (want && !st.everOn && st.garReady) {
+    /* first time on: he is wearing it, no ghost fade-in */
+    st.fade = 1; st.everOn = true;
+    st.firstOn = performance.now();
+  } else {
+    st.fade = clamp(st.fade + (want - st.fade) * 0.22, 0, 1);
+  }
   if (!st.lm) st.fade = 0;
   drawFrame();
   updateHud();
@@ -715,6 +795,18 @@ function loadGarment(name) {
     st.garW = img.width; st.garH = img.height;
     st.garReady = true;
     st.fade = 0;
+    /* the fabric's own average colour, so the room's light can tint it */
+    try {
+      var c = document.createElement('canvas'); c.width = c.height = 32;
+      var x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, 0, 0, 32, 32);
+      var d = x.getImageData(0, 0, 32, 32).data, r = 0, g = 0, b = 0, n = 0;
+      for (var i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 200) continue;
+        r += d[i]; g += d[i + 1]; b += d[i + 2]; n++;
+      }
+      st.garRGB = n ? [r / n, g / n, b / n] : null;
+    } catch (e) { st.garRGB = null; }
   };
   img.src = src;
   var chips = document.querySelectorAll('.chip');
@@ -744,6 +836,11 @@ async function boot() {
   buildStrip();
   gate('بنجهز المراية…');
   video = $('cam');
+  /* start the model download before the camera prompt: the permission sheet
+     and the download then happen at the same time instead of one after the
+     other */
+  var modelsP = loadModels();
+  modelsP.catch(function () { });
   try {
     var stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -760,7 +857,7 @@ async function boot() {
   updateCover();
   loadGarment(st.cur);
   await new Promise(function (r) { setTimeout(r, 60); });
-  try { await loadModels(); }
+  try { await modelsP; }
   catch (e) { gate('التحميل فشل. اتأكد من النت وجرّب تاني.', 'جرّب تاني'); $('gateBtn').onclick = function () { location.reload(); }; return; }
   st.ready = true; st.running = true;
   gate(null);

@@ -636,22 +636,6 @@ async function forceCpuModel() {
     landmarker = lm; st.inferN = 0;
   } catch (e) { }
 }
-/* the model is 6MB: keep it in the browser's cache so the second open is
-   instant instead of re-downloading it */
-async function cachedModel(url, tag) {
-  if (!('caches' in window)) return url;
-  try {
-    var c = await caches.open('nw-models-2');
-    var hit = await c.match(url);
-    if (hit) { st['cache_' + tag] = 'hit'; return URL.createObjectURL(await hit.blob()); }
-    var res = await fetch(url, { mode: 'cors' });
-    if (!res.ok) return url;
-    var blob = await res.clone().blob();
-    try { await c.put(url, res); } catch (e) { }
-    st['cache_' + tag] = 'miss';
-    return URL.createObjectURL(blob);
-  } catch (e) { st['cache_' + tag] = 'fail'; return url; }
-}
 async function makePose(files, mod, delegate, modelPath) {
   return mod.PoseLandmarker.createFromOptions(files, {
     baseOptions: { modelAssetPath: modelPath, delegate: delegate },
@@ -669,7 +653,7 @@ async function loadModels() {
   visionMod = mod; visionFiles = files;
   var tC = performance.now();
   var prefer = FORCE_CPU ? ['CPU'] : ['GPU', 'CPU'];
-  var mp = await cachedModel(M_POSE, 'pose');
+  var mp = M_POSE;
   for (var i = 0; i < prefer.length; i++) {
     try {
       try { landmarker = await makePose(files, mod, prefer[i], mp); }
@@ -686,9 +670,8 @@ async function loadModels() {
 async function loadSegmenter() {
   if (NO_SEG || !visionMod || segmenter) return;
   try {
-    var ms = await cachedModel(M_SEG, 'seg');
     segmenter = await visionMod.ImageSegmenter.createFromOptions(visionFiles, {
-      baseOptions: { modelAssetPath: ms, delegate: st.delegate === 'GPU' ? 'GPU' : 'CPU' },
+      baseOptions: { modelAssetPath: M_SEG, delegate: st.delegate === 'GPU' ? 'GPU' : 'CPU' },
       runningMode: 'VIDEO', outputCategoryMask: true, outputConfidenceMasks: false
     });
     st.segReady = true;

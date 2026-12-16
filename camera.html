@@ -256,7 +256,10 @@ async function round() {
     var msg = String((e && e.message) || e);
     st.fails++;
     if (/server said no|no result/i.test(msg)) {
-      setStatus('السيرفر رفض الطلب — غالباً الحد المجاني بتاع الموديل خلص. اللي على الشاشة آخر صورة اتعملت.', 'warn');
+      var has = $('out').style.display === 'block';
+      setStatus(has
+        ? 'السيرفر رفض الطلب — الحد المجاني بتاع الموديل خلص على الشبكة دي. الصورة اللي على الشاشة هي آخر واحدة اتعملت.'
+        : 'السيرفر رفض الطلب — الحد المجاني بتاع الموديل خلص على الشبكة دي. جرّب تاني بعد شوية أو من شبكة تانية.', 'warn');
       stopLoop();
     } else if (st.fails > 2) {
       setStatus('مش قادر أكمل: ' + msg.slice(0, 90), 'warn');
@@ -333,4 +336,4 @@ else boot();
 
 </script>
 </body>
-</html>
+  </html>

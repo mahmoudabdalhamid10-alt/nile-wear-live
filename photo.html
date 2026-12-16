@@ -260,8 +260,10 @@ async function run() {
     startTimer();
     var out = await waitForResult(eid);
     stopTimer();
-    var first = (out && out.data && out.data[0]) || null;
-    var url = first && (first.url || (first.image && first.image.url) || first.path);
+    var arr = Array.isArray(out) ? out : (out && out.data) || [];
+    var first = arr[0] || null;
+    if (first && first.image) first = first.image;
+    var url = first && (first.url || first.path);
     if (!url) throw new Error('no image in the response');
     var secs = Math.round((Date.now() - started) / 1000);
     showResult(url, secs);

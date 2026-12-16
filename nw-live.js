@@ -660,9 +660,14 @@ async function makePose(files, mod, delegate, modelPath) {
   });
 }
 async function loadModels() {
+  var tA = performance.now();
   var mod = await import(VISION + '/vision_bundle.mjs');
+  st.msImport = Math.round(performance.now() - tA);
+  var tB = performance.now();
   var files = await mod.FilesetResolver.forVisionTasks(VISION + '/wasm');
+  st.msWasm = Math.round(performance.now() - tB);
   visionMod = mod; visionFiles = files;
+  var tC = performance.now();
   var prefer = FORCE_CPU ? ['CPU'] : ['GPU', 'CPU'];
   var mp = await cachedModel(M_POSE, 'pose');
   for (var i = 0; i < prefer.length; i++) {
@@ -674,6 +679,7 @@ async function loadModels() {
     } catch (e) { st.delegate = prefer[i] + ':fail'; }
   }
   if (!landmarker) throw new Error('pose model failed');
+  st.msModel = Math.round(performance.now() - tC);
 }
 /* the skin/hair mask is a second, larger model: it loads in the background so
    the shirt is already on him while it arrives */
@@ -760,7 +766,7 @@ var hudT = 0;
 function updateHud() {
   if (performance.now() - hudT < 400) return;
   hudT = performance.now();
-  var f = $('fps'); if (f) f.textContent = Math.round(st.fps);
+  var f = $('fps'); if (f) f.textContent = st.loading ? '…' : Math.round(st.fps);
   var live = $('live'); if (live) live.classList.toggle('on', st.fade > 0.5);
 }
 function gate(msg, btnText) {
@@ -853,15 +859,23 @@ async function boot() {
     $('gateBtn').onclick = function () { location.reload(); };
     return;
   }
+  st.msCam = Math.round(performance.now() - st.t0);
   st.vidW = video.videoWidth; st.vidH = video.videoHeight;
   updateCover();
   loadGarment(st.cur);
+  /* the mirror is live from here: the camera picture is on screen while the
+     pose model finishes loading, then the shirt lands on him */
+  st.running = true;
+  st.loading = true;
+  gate(null);
+  requestAnimationFrame(loop);
   await new Promise(function (r) { setTimeout(r, 60); });
   try { await modelsP; }
   catch (e) { gate('التحميل فشل. اتأكد من النت وجرّب تاني.', 'جرّب تاني'); $('gateBtn').onclick = function () { location.reload(); }; return; }
-  st.ready = true; st.running = true;
+  st.ready = true;
+  st.loading = false;
+  if (!st.running) { st.running = true; requestAnimationFrame(loop); }
   gate(null);
-  requestAnimationFrame(loop);
   loadSegmenter();
   if (DEBUG) startDebug();
 }
